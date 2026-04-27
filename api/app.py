@@ -5,11 +5,15 @@ import joblib
 
 app = Flask(__name__)
 
-# Modelos
+# =========================
+# Cargar modelos
+# =========================
 xgb_model = joblib.load("../models/xgb_final.pkl")
 lgb_model = joblib.load("../models/lgb_final.pkl")
 
-# Objetos de preprocesamiento
+# =========================
+# Cargar objetos de preprocesamiento
+# =========================
 genre_mean = joblib.load("../models/genre_mean.pkl")
 genre_std = joblib.load("../models/genre_std.pkl")
 genre_rank = joblib.load("../models/genre_rank.pkl")
@@ -18,11 +22,12 @@ artist_count = joblib.load("../models/artist_count.pkl")
 global_mean = joblib.load("../models/global_mean.pkl")
 model_columns = joblib.load("../models/model_columns.pkl")
 
-# Datos del proyecto
+# =========================
+# Cargar datos del proyecto
+# =========================
 data_train = pd.read_csv("../data/dataTrain_Spotify.csv")
 data_test = pd.read_csv("../data/dataTest_Spotify.csv", index_col=0)
 
-# Unimos train y test solo para buscar canciones
 data_full = pd.concat(
     [
         data_train.drop(columns=["popularity"], errors="ignore"),
@@ -99,11 +104,11 @@ HTML = """
 <body style="font-family: Arial; max-width: 700px; margin: auto; padding-top: 40px;">
     <h1>Predicción de popularidad de canciones</h1>
 
-    <p>Ingrese el nombre de una canción existente en el dataset del proyecto.</p>
+    <p>Ingrese el nombre exacto de una canción existente en el dataset del proyecto.</p>
 
     <form method="POST" action="/predict">
         <label>Nombre de la canción:</label><br>
-        <input name="track_name" value="Come Together" required style="width: 300px;"><br><br>
+        <input name="track_name" value="{{ search_song or '' }}" required style="width: 320px;"><br><br>
 
         <button type="submit">Predecir popularidad</button>
     </form>
@@ -115,10 +120,11 @@ HTML = """
     {% if prediction %}
         <hr>
         <h2>Resultado</h2>
-        <p><b>Canción:</b> {{ song }}</p>
+        <p><b>Buscaste:</b> {{ search_song }}</p>
+        <p><b>Canción encontrada:</b> {{ song }}</p>
         <p><b>Artista:</b> {{ artist }}</p>
         <p><b>Género:</b> {{ genre }}</p>
-        <h3>Popularidad: {{ prediction }}</h3>
+        <h3>Popularidad estimada: {{ prediction }}</h3>
     {% endif %}
 </body>
 </html>
@@ -127,21 +133,24 @@ HTML = """
 
 @app.route("/", methods=["GET"])
 def home():
-    return render_template_string(HTML)
+    search_song = request.args.get("song", "")
+    return render_template_string(HTML, search_song=search_song)
 
 
 @app.route("/predict", methods=["POST"])
 def predict():
-    song_name = request.form["track_name"].strip().lower()
+    search_song = request.form["track_name"].strip()
+    song_name = search_song.lower()
 
     matches = data_full[
-        data_full["track_name"].astype(str).str.lower().str.contains(song_name, na=False)
+        data_full["track_name"].astype(str).str.lower() == song_name
     ]
 
     if matches.empty:
         return render_template_string(
             HTML,
-            error="No se encontró la canción en el dataset. Intente con otro nombre."
+            search_song=search_song,
+            error="No se encontró coincidencia exacta en el dataset. Intente con otro nombre."
         )
 
     song = matches.iloc[[0]].copy()
@@ -156,6 +165,50 @@ def predict():
 
     return render_template_string(
         HTML,
+        search_song=search_song,
+        prediction=prediction,
+        song=song["track_name"].iloc[0],
+        artist=song["artists"].iloc[0],
+        genre=song["track_genre"].iloc[0]
+    )
+
+
+@app.route("/predict", methods=["GET"])
+def predict_from_url():
+    search_song = request.args.get("song", "").strip()
+
+    if not search_song:
+        return render_template_string(
+            HTML,
+            error="Debe enviar una canción usando ?song=NombreCancion"
+        )
+
+    song_name = search_song.lower()
+
+    matches = data_full[
+        data_full["track_name"].astype(str).str.lower() == song_name
+    ]
+
+    if matches.empty:
+        return render_template_string(
+            HTML,
+            search_song=search_song,
+            error="No se encontró coincidencia exacta en el dataset. Intente con otro nombre."
+        )
+
+    song = matches.iloc[[0]].copy()
+
+    X = pretratamiento_api(song)
+
+    pred_xgb = xgb_model.predict(X)[0]
+    pred_lgb = lgb_model.predict(X)[0]
+
+    prediction = (0.4 * pred_xgb) + (0.6 * pred_lgb)
+    prediction = round(float(np.clip(prediction, 0, 100)), 2)
+
+    return render_template_string(
+        HTML,
+        search_song=search_song,
         prediction=prediction,
         song=song["track_name"].iloc[0],
         artist=song["artists"].iloc[0],
